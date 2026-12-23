@@ -3,6 +3,7 @@ package logrusx
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"runtime"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sirupsen/logrus"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func newTestLogger(t *testing.T, opts ...Option) (*logger, *bytes.Buffer) {
@@ -249,5 +251,66 @@ func TestFieldsCapturedAtCallTime(t *testing.T) {
 	entries := readEntries(t, buf)
 	if len(entries) != 1 || entries[0]["k"] != "original" {
 		t.Fatalf("unexpected entries: %v", entries)
+	}
+}
+
+func TestRelease(t *testing.T) {
+	for version, want := range map[string]string{"sha-abc1234": "sha-abc1234", "": "unknown"} {
+		t.Setenv("APP_VERSION", version)
+		l, buf := newTestLogger(t)
+		l.Info("msg")
+		l.Close()
+
+		entries := readEntries(t, buf)
+		if len(entries) != 1 || entries[0]["release"] != want {
+			t.Fatalf("APP_VERSION=%q: unexpected entries: %v", version, entries)
+		}
+	}
+}
+
+func contextWithSpan(traceID byte) context.Context {
+	return trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: trace.TraceID{15: traceID},
+		SpanID:  trace.SpanID{7: 2},
+	}))
+}
+
+func TestWithContextAddsTrace(t *testing.T) {
+	l, buf := newTestLogger(t)
+
+	traced := l.WithContext(contextWithSpan(1))
+	traced.Error("traced", LogField{Key: "k", Value: "v"})
+	traced.WithContext(contextWithSpan(3)).Info("another trace")
+	l.Info("plain")
+	l.Close()
+
+	entries := readEntries(t, buf)
+	if len(entries) != 3 {
+		t.Fatalf("expected 3 entries, got %d", len(entries))
+	}
+	e := entries[0]
+	if e["trace_id"] != "00000000000000000000000000000001" || e["span_id"] != "0000000000000002" ||
+		e["service"] != "test-service" || e["level"] != "error" || e["k"] != "v" {
+		t.Fatalf("unexpected entry: %v", e)
+	}
+	if entries[1]["trace_id"] != "00000000000000000000000000000003" {
+		t.Fatalf("unexpected entry: %v", entries[1])
+	}
+	if _, ok := entries[2]["trace_id"]; ok {
+		t.Fatalf("the original logger must not get the trace: %v", entries[2])
+	}
+}
+
+func TestWithContextWithoutSpan(t *testing.T) {
+	l, buf := newTestLogger(t)
+	l.WithContext(context.Background()).Info("msg")
+	l.Close()
+
+	entries := readEntries(t, buf)
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 entry, got %d", len(entries))
+	}
+	if _, ok := entries[0]["trace_id"]; ok {
+		t.Fatalf("unexpected trace: %v", entries[0])
 	}
 }
