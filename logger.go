@@ -1,12 +1,15 @@
 package logrusx
 
 import (
+	"context"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"sync"
 
 	"github.com/sirupsen/logrus"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const defaultBufferSize = 100
@@ -24,9 +27,15 @@ type LogField struct {
 	Value interface{}
 }
 
+// logger is a writer with the fields it adds to every message. The loggers
+// returned by WithContext share the writer of the logger they come from.
 type logger struct {
+	*writer
+	fields logrus.Fields // Base fields, never mutated
+}
+
+type writer struct {
 	logrusLogging *logrus.Logger
-	fields        logrus.Fields   // Base fields, never mutated after New
 	logChannel    chan logRequest // Channel for logger requests
 
 	mu     sync.RWMutex  // Guards closed and sending to logChannel
@@ -54,6 +63,8 @@ func WithOutput(w io.Writer) Option {
 
 // Create a new logger with JSON configuration and custom service name,
 // returns error if service name is invalid.
+// Every message has the fields service and release. The release is taken from
+// the APP_VERSION environment variable, "unknown" if it is not set.
 // Close must be called before the program exits to flush queued messages.
 func New(serviceName string, opts ...Option) (Logging, error) {
 	if serviceName == "" {
@@ -78,12 +89,19 @@ func New(serviceName string, opts ...Option) (Logging, error) {
 		FieldMap:    fieldMap,
 	})
 
+	release := os.Getenv("APP_VERSION")
+	if release == "" {
+		release = "unknown"
+	}
+
 	// Create a channel for logs and run a goroutine for processing
 	l := &logger{
-		logrusLogging: Logger,
-		fields:        logrus.Fields{"service": serviceName},
-		logChannel:    make(chan logRequest, defaultBufferSize),
-		done:          make(chan struct{}),
+		writer: &writer{
+			logrusLogging: Logger,
+			logChannel:    make(chan logRequest, defaultBufferSize),
+			done:          make(chan struct{}),
+		},
+		fields: logrus.Fields{"service": serviceName, "release": release},
 	}
 
 	// Start goroutine to process logs
@@ -99,6 +117,11 @@ type Logging interface {
 	Error(msg string, fields ...LogField)
 	// Fatal blocks until the message is written, then exits the process
 	Fatal(msg string, fields ...LogField)
+	// WithContext returns a logger that adds trace_id and span_id of the
+	// OpenTelemetry span in ctx to every message. Without a valid span it
+	// returns the same logger. Both loggers share one queue, so only the one
+	// created by New needs to be closed.
+	WithContext(ctx context.Context) Logging
 	// Close flushes all queued messages and stops the background goroutine.
 	// It is safe to call Close multiple times and concurrently with logging.
 	// Messages logged after Close are written synchronously.
@@ -125,15 +148,27 @@ func (l *logger) Fatal(msg string, fields ...LogField) {
 	l.log(logrus.FatalLevel, msg, fields)
 }
 
-func (l *logger) Close() error {
-	l.mu.Lock()
-	if !l.closed {
-		l.closed = true
-		close(l.logChannel)
+func (l *logger) WithContext(ctx context.Context) Logging {
+	span := trace.SpanContextFromContext(ctx)
+	if !span.IsValid() {
+		return l
 	}
-	l.mu.Unlock()
 
-	<-l.done
+	fields := maps.Clone(l.fields)
+	fields["trace_id"] = span.TraceID().String()
+	fields["span_id"] = span.SpanID().String()
+	return &logger{writer: l.writer, fields: fields}
+}
+
+func (w *writer) Close() error {
+	w.mu.Lock()
+	if !w.closed {
+		w.closed = true
+		close(w.logChannel)
+	}
+	w.mu.Unlock()
+
+	<-w.done
 	return nil
 }
 
@@ -166,17 +201,17 @@ func (l *logger) log(level logrus.Level, msg string, fields []LogField) {
 	}
 }
 
-func (l *logger) processLogQueue() {
-	defer close(l.done)
-	for req := range l.logChannel {
-		l.write(req)
+func (w *writer) processLogQueue() {
+	defer close(w.done)
+	for req := range w.logChannel {
+		w.write(req)
 	}
 }
 
-func (l *logger) write(req logRequest) {
-	l.logrusLogging.WithFields(req.fields).Log(req.level, req.msg)
+func (w *writer) write(req logRequest) {
+	w.logrusLogging.WithFields(req.fields).Log(req.level, req.msg)
 	if req.level == logrus.FatalLevel {
-		l.logrusLogging.Exit(1)
+		w.logrusLogging.Exit(1)
 	}
 	if req.done != nil {
 		close(req.done)
