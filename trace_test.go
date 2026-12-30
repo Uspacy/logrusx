@@ -169,6 +169,10 @@ func TestTraceTransportUsesTheDefaultTransport(t *testing.T) {
 	}
 }
 
+func TestInjectTraceIntoNilHeader(t *testing.T) {
+	InjectTrace(contextWithTestTrace(), nil) // must not panic
+}
+
 func TestTraceIsRemote(t *testing.T) {
 	for name, ctx := range map[string]context.Context{
 		"message":  contextWithTestTrace(),

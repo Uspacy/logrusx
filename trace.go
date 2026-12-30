@@ -90,8 +90,11 @@ func SNSBodyAttributes(body string) map[string]string {
 }
 
 // InjectTrace writes the trace of ctx into the headers of an outgoing request. It does nothing
-// when ctx has no trace.
+// when ctx has no trace or header is nil.
 func InjectTrace(ctx context.Context, header http.Header) {
+	if header == nil {
+		return
+	}
 	propagation.TraceContext{}.Inject(ctx, propagation.HeaderCarrier(header))
 }
 
