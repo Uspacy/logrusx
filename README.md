@@ -44,9 +44,49 @@ OpenTelemetry span in the context to every message:
 log.WithContext(ctx).Info("order created")
 ```
 
-Without a valid span in the context the messages have no trace fields. The logger
-only reads the context: putting the span there, from the `traceparent` header of a
-request or a queue message, is up to the service.
+Without a valid span in the context the messages have no trace fields.
+
+The span comes from the W3C `traceparent` header of a request or a queue message.
+Read it at the entrance of the service:
+
+```go
+// net/http
+handler = logrusx.TraceMiddleware(handler)
+
+// gin
+router.Use(func(c *gin.Context) {
+	c.Request = c.Request.WithContext(logrusx.ContextWithRequestTrace(c.Request.Context(), c.Request.Header))
+	c.Next()
+})
+
+// SNS in a Lambda function
+ctx = logrusx.ContextWithMessageTrace(ctx, logrusx.SNSAttributes(record.SNS.MessageAttributes), record.SNS.MessageID)
+
+// SNS through SQS
+ctx = logrusx.ContextWithMessageTrace(ctx, logrusx.SNSBodyAttributes(*msg.Body), *msg.MessageId)
+
+// Pub/Sub
+ctx = logrusx.ContextWithMessageTrace(ctx, msg.Attributes, msg.ID)
+```
+
+A message without a valid trace gets one computed from its ID, so all attempts to
+process it share one trace. `ContextWithComputedTrace` does the same for any other
+stable key, such as the ID of a job.
+
+Pass the trace on to other services:
+
+```go
+// Every request of a client. Only for your own services, not for third parties
+client := &http.Client{Transport: logrusx.TraceTransport(nil)}
+
+// One request
+logrusx.InjectTrace(ctx, req.Header)
+
+// A message to publish
+attributes := logrusx.TraceAttributes(ctx)
+```
+
+The request must be created with the context: `http.NewRequestWithContext(ctx, ...)`.
 
 ### Options
 
