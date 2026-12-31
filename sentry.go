@@ -15,8 +15,10 @@ import (
 const (
 	sentryFlushTimeout = 2 * time.Second
 	sentryMaxTagLength = 200 // Sentry drops longer tag values
-	packagePath        = "github.com/Uspacy/logrusx"
 )
+
+// packagePath is not a constant: a fork of the module has another path.
+var packagePath = reflect.TypeOf(sentryReporter{}).PkgPath()
 
 // urlPattern matches a URL up to its path. Paths and query strings may hold tokens, for example the
 // ones of incoming webhooks.
