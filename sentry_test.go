@@ -174,15 +174,16 @@ func lastFrame(t *testing.T, e *sentry.Event) string {
 	return frames[len(frames)-1].Function
 }
 
-func TestRedactURLs(t *testing.T) {
+func TestRedact(t *testing.T) {
 	for text, want := range map[string]string{
 		`Post "https://demo.uspacy.ua/company/v1/incoming_webhooks/run/T0KEN/crm?a=b": EOF`: `Post "https://demo.uspacy.ua": EOF`,
 		"get http://user:pass@host:8080/x failed":                                           "get http://host:8080 failed",
 		"https://host?token=1 and https://b/2":                                              "https://host and https://b",
+		"mail to jane.doe+1@example.com failed":                                             "mail to [email] failed",
 		"no links here: a/b":                                                                "no links here: a/b",
 	} {
-		if got := redactURLs(text); got != want {
-			t.Errorf("redactURLs(%q) = %q, want %q", text, got, want)
+		if got := redact(text); got != want {
+			t.Errorf("redact(%q) = %q, want %q", text, got, want)
 		}
 	}
 }

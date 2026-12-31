@@ -22,6 +22,8 @@ const (
 // ones of incoming webhooks.
 var urlPattern = regexp.MustCompile(`(?i)\b(https?://)(?:[^\s"'<>/?#@]*@)?([^\s"'<>/?#]+)[^\s"'<>]*`)
 
+var emailPattern = regexp.MustCompile(`(?i)[^\s@"'<>(),:;=]+@[^\s@"'<>(),:;=]+\.[a-z]{2,}`)
+
 // sentryReporter sends the messages of the error and fatal levels to Sentry.
 type sentryReporter struct {
 	client *sentry.Client
@@ -59,7 +61,7 @@ func (r *sentryReporter) report(level logrus.Level, msg string, fields logrus.Fi
 	if level <= logrus.FatalLevel {
 		event.Level = sentry.LevelFatal
 	}
-	event.Message = redactURLs(msg)
+	event.Message = redact(msg)
 	event.Threads = []sentry.Thread{{Stacktrace: callerStacktrace(), Current: true}}
 	event.Tags, event.Contexts["log"] = sentryFields(fields)
 
@@ -127,8 +129,9 @@ func scalarText(value any) (string, bool) {
 	return text, text != "" && len(text) <= sentryMaxTagLength
 }
 
-func redactURLs(text string) string {
-	return urlPattern.ReplaceAllString(text, "$1$2")
+// redact cuts URLs to the host and hides email addresses.
+func redact(text string) string {
+	return emailPattern.ReplaceAllString(urlPattern.ReplaceAllString(text, "$1$2"), "[email]")
 }
 
 // callerStacktrace returns the stack without the frames of this package, so that the last frame is

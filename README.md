@@ -52,9 +52,9 @@ Sentry is a third party, so an event holds less than the log message:
   the full message in the logs;
 - IDs (`id`, `*_id`, `*ID`) are sent as the context `log`;
 - of the other fields only the names are sent;
-- URLs in the message are cut to the host.
+- in the message, URLs are cut to the host and email addresses are hidden.
 
-The text of the message is sent, so do not put customer data into it.
+The rest of the message is sent, so do not put customer data into it.
 
 Events are grouped by the place that logged the message. A message logged while recovering from a
 panic gets the stack trace of the panic. A panic that nothing recovers from is not reported.
