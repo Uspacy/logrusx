@@ -35,6 +35,30 @@ exits the process with code 1.
 Every message has the fields `service` and `release`. The release is the value of
 the `APP_VERSION` environment variable, `unknown` if it is not set.
 
+### Sentry
+
+Set `SENTRY_DSN` to send the messages of `Error` and `Fatal` to Sentry. No code is needed. Without
+the variable, or with an invalid DSN, the logger only writes to its output.
+
+| Variable | Purpose |
+|---|---|
+| `SENTRY_DSN` | The DSN of the Sentry project |
+| `SENTRY_ENVIRONMENT` | The environment of the events, for example `production` |
+| `APP_VERSION` | The release of the events: `<service name>@<APP_VERSION>` |
+
+Sentry is a third party, so an event holds less than the log message:
+
+- `service`, `portal`, `domain`, `trace_id` and `span_id` are sent as tags, use `trace_id` to find
+  the full message in the logs;
+- IDs (`id`, `*_id`, `*ID`) are sent as the context `log`;
+- of the other fields only the names are sent;
+- URLs in the message are cut to the host.
+
+The text of the message is sent, so do not put customer data into it.
+
+Events are grouped by the place that logged the message. A message logged while recovering from a
+panic gets the stack trace of the panic. A panic that nothing recovers from is not reported.
+
 ### Traces
 
 `WithContext` returns a logger that adds `trace_id` and `span_id` of the
