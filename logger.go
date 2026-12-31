@@ -8,6 +8,7 @@ import (
 	"os"
 	"sync"
 
+	"github.com/getsentry/sentry-go"
 	"github.com/sirupsen/logrus"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -37,6 +38,7 @@ type logger struct {
 type writer struct {
 	logrusLogging *logrus.Logger
 	logChannel    chan logRequest // Channel for logger requests
+	sentry        *sentryReporter // nil when Sentry is off
 
 	mu     sync.RWMutex  // Guards closed and sending to logChannel
 	closed bool          // Set by Close, no more sends to logChannel after that
@@ -46,6 +48,8 @@ type writer struct {
 type config struct {
 	level  logrus.Level
 	output io.Writer
+
+	sentryTransport sentry.Transport // Set by tests, nil sends over HTTP
 }
 
 // Option configures a logger created by New
@@ -65,6 +69,8 @@ func WithOutput(w io.Writer) Option {
 // returns error if service name is invalid.
 // Every message has the fields service and release. The release is taken from
 // the APP_VERSION environment variable, "unknown" if it is not set.
+// Messages of the error and fatal levels are also sent to Sentry when the
+// SENTRY_DSN environment variable is set.
 // Close must be called before the program exits to flush queued messages.
 func New(serviceName string, opts ...Option) (Logging, error) {
 	if serviceName == "" {
@@ -94,11 +100,14 @@ func New(serviceName string, opts ...Option) (Logging, error) {
 		release = "unknown"
 	}
 
+	reporter, sentryErr := newSentryReporter(serviceName, release, cfg.sentryTransport)
+
 	// Create a channel for logs and run a goroutine for processing
 	l := &logger{
 		writer: &writer{
 			logrusLogging: Logger,
 			logChannel:    make(chan logRequest, defaultBufferSize),
+			sentry:        reporter,
 			done:          make(chan struct{}),
 		},
 		fields: logrus.Fields{"service": serviceName, "release": release},
@@ -106,6 +115,11 @@ func New(serviceName string, opts ...Option) (Logging, error) {
 
 	// Start goroutine to process logs
 	go l.processLogQueue()
+
+	if sentryErr != nil {
+		// A wrong DSN must not stop the service
+		l.Warning("Sentry is off: " + sentryErr.Error())
+	}
 
 	return l, nil
 }
@@ -169,6 +183,7 @@ func (w *writer) Close() error {
 	w.mu.Unlock()
 
 	<-w.done
+	w.sentry.flush()
 	return nil
 }
 
@@ -184,6 +199,7 @@ func (l *logger) log(level logrus.Level, msg string, fields []LogField) {
 	if level == logrus.FatalLevel {
 		req.done = make(chan struct{})
 	}
+	l.sentry.report(level, msg, req.fields)
 
 	l.mu.RLock()
 	if l.closed {
@@ -211,6 +227,7 @@ func (w *writer) processLogQueue() {
 func (w *writer) write(req logRequest) {
 	w.logrusLogging.WithFields(req.fields).Log(req.level, req.msg)
 	if req.level == logrus.FatalLevel {
+		w.sentry.flush()
 		w.logrusLogging.Exit(1)
 	}
 	if req.done != nil {
